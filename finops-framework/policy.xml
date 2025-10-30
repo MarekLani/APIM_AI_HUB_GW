@@ -1,0 +1,22 @@
+<policies>
+    <inbound>
+        <base />
+        <set-backend-service backend-id="${backend_id}" />
+        <!-- Ensure backend api-version is always present/overridden -->
+        <set-query-parameter name="api-version" exists-action="override">
+            <value>${api_version}</value>
+        </set-query-parameter>
+        <azure-openai-emit-token-metric namespace="aiusage">
+            <dimension name="Product" value="@(context.Product.Id)" />
+        </azure-openai-emit-token-metric>
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>
