@@ -9,8 +9,8 @@ output "pricing_dcr_stream" {
 }
 
 output "pricing_dcr_endpoint" {
-  description = "Ingestion endpoint for Pricing DCR (region endpoint)"
-  value       = "https://${lower(replace(var.location, " ", ""))}.ingest.monitor.azure.com"
+  description = "Ingestion endpoint for Pricing DCR (DCR-specific endpoint)"
+  value       = try(azapi_resource.pricing_dcr.output.properties.endpoints.logsIngestion, null)
 }
 
 output "subscription_quota_dcr_immutable_id" {
@@ -24,8 +24,8 @@ output "subscription_quota_dcr_stream" {
 }
 
 output "subscription_quota_dcr_endpoint" {
-  description = "Ingestion endpoint for Subscription Quota DCR (region endpoint)"
-  value       = "https://${lower(replace(var.location, " ", ""))}.ingest.monitor.azure.com"
+  description = "Ingestion endpoint for Subscription Quota DCR (DCR-specific endpoint)"
+  value       = try(azapi_resource.quota_dcr.output.properties.endpoints.logsIngestion, null)
 }
 
 output "apim_subscriptions_info" {

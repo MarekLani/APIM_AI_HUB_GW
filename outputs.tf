@@ -76,10 +76,10 @@ output "vm_subnet_id" {
 output "connection_info" {
   description = "Connection information for accessing the private API Management"
   value = {
-    gateway_url              = azurerm_api_management.main.gateway_url
-    private_ip              = length(azurerm_api_management.main.private_ip_addresses) > 0 ? azurerm_api_management.main.private_ip_addresses[0] : null
-    private_dns_zone        = var.enable_private_dns_zone ? azurerm_private_dns_zone.apim[0].name : null
-    internal_gateway_fqdn   = "${azurerm_api_management.main.name}.azure-api.net"
+    gateway_url           = azurerm_api_management.main.gateway_url
+    private_ip            = try(length(azurerm_api_management.main.private_ip_addresses) > 0 ? azurerm_api_management.main.private_ip_addresses[0] : null, null)
+    private_dns_zone      = var.enable_private_dns_zone ? azurerm_private_dns_zone.apim[0].name : null
+    internal_gateway_fqdn = "${azurerm_api_management.main.name}.azure-api.net"
   }
 }
 
@@ -87,8 +87,8 @@ output "connection_info" {
 output "azure_portal_links" {
   description = "Links to Azure Portal for the deployed resources"
   value = {
-    resource_group = "https://portal.azure.com/#@/resource/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${azurerm_resource_group.main.name}"
-    api_management = "https://portal.azure.com/#@/resource${azurerm_api_management.main.id}"
+    resource_group  = "https://portal.azure.com/#@/resource/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${azurerm_resource_group.main.name}"
+    api_management  = "https://portal.azure.com/#@/resource${azurerm_api_management.main.id}"
     virtual_network = "https://portal.azure.com/#@/resource${azurerm_virtual_network.main.id}"
   }
 }
@@ -128,6 +128,17 @@ output "apim_subscriptions_info" {
   value       = try(module.finops_framework.apim_subscriptions_info, [])
   description = "List of APIM subscriptions created with their primary keys"
   sensitive   = true
+}
+
+# MCP API outputs
+output "mcp_api_id" {
+  value       = try(module.mcp_ms_learn[0].mcp_api_id, null)
+  description = "ID of the MCP API"
+}
+
+output "mcp_backend_id" {
+  value       = try(module.mcp_ms_learn[0].mcp_backend_id, null)
+  description = "ID of the MCP backend"
 }
 
 # Data source for current client config

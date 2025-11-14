@@ -72,7 +72,7 @@ variable "ai_services_config" {
 variable "models_config" {
   description = "Model deployments configuration"
   type = list(object({
-    aiservice = string   # matches ai_services_config.name
+    aiservice = string # matches ai_services_config.name
     name      = string
     sku       = string
     capacity  = number

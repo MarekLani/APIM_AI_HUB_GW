@@ -41,7 +41,7 @@ variable "apim_sku_name" {
   description = "The SKU name for API Management (StandardV2_1 for Standard v2 tier)"
   type        = string
   default     = "StandardV2_1"
-  
+
   validation {
     condition = contains([
       "StandardV2_1", "StandardV2_2", "StandardV2_4", "StandardV2_8"
@@ -54,7 +54,7 @@ variable "apim_virtual_network_type" {
   description = "Deprecated for Standard v2; APIM v2 does not support VNet injection. Leave as 'None'."
   type        = string
   default     = "None"
-  
+
   validation {
     condition     = contains(["None", "Internal", "External"], var.apim_virtual_network_type)
     error_message = "apim_virtual_network_type must be one of 'None', 'Internal', or 'External'. For Standard v2 use 'None'."
@@ -141,7 +141,7 @@ variable "ai_services_config" {
 variable "models_config" {
   description = "Model deployments configuration for AIServices accounts"
   type = list(object({
-    aiservice = string   # matches ai_services_config.name
+    aiservice = string # matches ai_services_config.name
     name      = string
     sku       = string
     capacity  = number
@@ -189,7 +189,7 @@ variable "apim_logger_id" {
 
 # APIM catalog (products, subscriptions)
 variable "apim_products" {
-  description = "APIM products to create"
+  description = "APIM products to create with rate limiting (tokens per minute)"
   type = list(object({
     name         = string
     display_name = string
@@ -206,4 +206,80 @@ variable "apim_subscriptions" {
     product      = string
   }))
   default = []
+}
+
+variable "apim_link_api_id" {
+  description = "Optional ARM ID of existing API to link to each product; leave empty to skip linking"
+  type        = string
+  default     = ""
+}
+
+# FinOps Framework Configuration
+variable "workbooks_enabled" {
+  description = "Whether to create Azure Monitor workbooks for cost analysis and insights"
+  type        = bool
+  default     = true
+}
+
+variable "alerts_enabled" {
+  description = "Whether to create scheduled query alerts and action group for subscription management"
+  type        = bool
+  default     = true
+}
+
+# ==========================
+# MCP (Microsoft Learn) API
+# ==========================
+variable "mcp_enable" {
+  description = "Enable deployment of the Microsoft Learn MCP API in APIM"
+  type        = bool
+  default     = false
+}
+
+variable "mcp_backend_name" {
+  description = "Name of the APIM backend for the MCP server"
+  type        = string
+  default     = "ms-learn-backend"
+}
+
+variable "mcp_backend_description" {
+  description = "Description for the MCP backend"
+  type        = string
+  default     = "MS Learn MCP backend"
+}
+
+variable "mcp_backend_url" {
+  description = "Base URL of the MCP server (backend). Required when mcp_enable is true."
+  type        = string
+  default     = ""
+}
+
+variable "mcp_api_name" {
+  description = "Name of the MCP API in APIM"
+  type        = string
+  default     = "ms-learn-mcp"
+}
+
+variable "mcp_api_display_name" {
+  description = "Display name of the MCP API"
+  type        = string
+  default     = "Microsoft Learn MCP"
+}
+
+variable "mcp_api_description" {
+  description = "Description of the MCP API"
+  type        = string
+  default     = "Microsoft Learn MCP Server"
+}
+
+variable "mcp_api_path" {
+  description = "Path segment for the MCP API"
+  type        = string
+  default     = "ms-learn-mcp"
+}
+
+variable "mcp_policy_file_path" {
+  description = "Path to the API policy XML file to apply to the MCP API"
+  type        = string
+  default     = ""
 }

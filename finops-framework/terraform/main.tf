@@ -37,17 +37,12 @@ data "azurerm_api_management" "existing" {
   resource_group_name = var.apim_resource_group_name
 }
 
-# Fetch APIM resource to read identity principalId for role assignments
-data "azapi_resource" "apim" {
-  type        = "Microsoft.ApiManagement/service@2024-06-01-preview"
-  resource_id = "/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${var.apim_resource_group_name}/providers/Microsoft.ApiManagement/service/${var.apim_name}"
-}
-
 # Send APIM logs and metrics to Log Analytics so KQL tables exist/populate
 resource "azurerm_monitor_diagnostic_setting" "apim" {
-  name                       = "apimToLogAnalytics"
-  target_resource_id         = data.azurerm_api_management.existing.id
-  log_analytics_workspace_id = azurerm_log_analytics_workspace.finops.id
+  name                           = "apimToLogAnalytics"
+  target_resource_id             = data.azurerm_api_management.existing.id
+  log_analytics_workspace_id     = azurerm_log_analytics_workspace.finops.id
+  log_analytics_destination_type = "Dedicated"
   enabled_log {
     category_group = "AllLogs"
   }
@@ -73,6 +68,18 @@ resource "azurerm_application_insights" "finops" {
   application_type    = "web"
   workspace_id        = azurerm_log_analytics_workspace.finops.id
   sampling_percentage = 0
+}
+
+# API Management Logger for Application Insights
+resource "azurerm_api_management_logger" "appinsights" {
+  name                = "appinsights-logger"
+  api_management_name = var.apim_name
+  resource_group_name = var.apim_resource_group_name
+  resource_id         = azurerm_application_insights.finops.id
+
+  application_insights {
+    instrumentation_key = azurerm_application_insights.finops.instrumentation_key
+  }
 }
 
 # ==========================
@@ -112,10 +119,10 @@ locals {
 }
 
 resource "azurerm_role_assignment" "apim_cognitiveservices_user" {
-  for_each             = azapi_resource.aiservices_account
-  scope                = each.value.id
-  role_definition_id   = local.cognitive_services_user_role_id
-  principal_id         = tostring(try(data.azapi_resource.apim.output.identity.principalId, ""))
+  for_each                         = azapi_resource.aiservices_account
+  scope                            = each.value.id
+  role_definition_id               = local.cognitive_services_user_role_id
+  principal_id                     = data.azurerm_api_management.existing.identity[0].principal_id
   skip_service_principal_aad_check = true
 }
 
@@ -137,23 +144,23 @@ resource "azurerm_monitor_diagnostic_setting" "aiservices" {
 resource "azapi_resource" "aiservices_appinsights_connection" {
   # Create an App Insights connection for each AIServices account.
   # Avoid using any sensitive values in for_each to prevent instance key exposure.
-  for_each  = azapi_resource.aiservices_account
-  type      = "Microsoft.CognitiveServices/accounts/connections@2025-06-01"
+  for_each = azapi_resource.aiservices_account
+  type     = "Microsoft.CognitiveServices/accounts/connections@2025-06-01"
   # Connection name must be short to satisfy the service pattern ^[a-zA-Z0-9][a-zA-Z0-9_-]{2,32}$
   name      = "appinsights"
   parent_id = each.value.id
   body = {
     properties = {
-      authType   = "ApiKey"
-      category   = "AppInsights"
-      target     = azurerm_application_insights.finops.id
+      authType                    = "ApiKey"
+      category                    = "AppInsights"
+      target                      = azurerm_application_insights.finops.id
       useWorkspaceManagedIdentity = false
-      isSharedToAll  = false
-      sharedUserList = []
-      peRequirement  = "NotRequired"
-      peStatus       = "NotApplicable"
-      metadata = { ApiType = "Azure", ResourceId = azurerm_application_insights.finops.id }
-      credentials = { key = azurerm_application_insights.finops.instrumentation_key }
+      isSharedToAll               = false
+      sharedUserList              = []
+      peRequirement               = "NotRequired"
+      peStatus                    = "NotApplicable"
+      metadata                    = { ApiType = "Azure", ResourceId = azurerm_application_insights.finops.id }
+      credentials                 = { key = azurerm_application_insights.finops.instrumentation_key }
     }
   }
   schema_validation_enabled = false
@@ -162,17 +169,18 @@ resource "azapi_resource" "aiservices_appinsights_connection" {
 locals {
   deployments = flatten([
     for cfg in var.ai_services_config : [
-      for mdl in var.models_config : {
-        key          = "${cfg.name}-${mdl.name}"
-        account_key  = cfg.name
-        include      = mdl.aiservice == cfg.name
-        model        = mdl
+      for idx, mdl in var.models_config : {
+        key         = "${cfg.name}-${mdl.name}"
+        account_key = cfg.name
+        include     = mdl.aiservice == cfg.name
+        model       = mdl
+        index       = idx
       }
     ]
   ])
   deployments_map = { for d in local.deployments : d.key => d if d.include }
-}
 
+}
 resource "azapi_resource" "model_deployment" {
   for_each  = local.deployments_map
   type      = "Microsoft.CognitiveServices/accounts/deployments@2025-06-01"
@@ -181,30 +189,31 @@ resource "azapi_resource" "model_deployment" {
   body = {
     sku = { name = each.value.model.sku, capacity = each.value.model.capacity }
     properties = {
-      model = { format = each.value.model.publisher, name = each.value.model.name, version = each.value.model.version }
+      model         = { format = each.value.model.publisher, name = each.value.model.name, version = each.value.model.version }
       raiPolicyName = "Microsoft.DefaultV2"
     }
   }
+
 }
 
 # ==========================
 # APIM Inference API
 # ==========================
 resource "azurerm_api_management_api" "inference" {
-  count               = length(var.ai_services_config) > 0 ? 1 : 0
-  name                = "inference-api"
-  resource_group_name = var.apim_resource_group_name
-  api_management_name = var.apim_name
-  revision            = "1"
-  display_name        = "Inference API"
-  path                = "${var.inference_api_path}/${local.endpoint_path}"
-  protocols           = ["https"]
+  count                 = length(var.ai_services_config) > 0 ? 1 : 0
+  name                  = "inference-api"
+  resource_group_name   = var.apim_resource_group_name
+  api_management_name   = var.apim_name
+  revision              = "1"
+  display_name          = "Inference API"
+  path                  = "${var.inference_api_path}/${local.endpoint_path}"
+  protocols             = ["https"]
   subscription_required = true
   import {
     content_format = "openapi+json"
-    content_value  = file(
+    content_value = file(
       var.inference_api_type == "AzureOpenAI" ?
-        "${path.module}/../modules/apim/v2/specs/AIFoundryOpenAI.json" :
+      "${path.module}/../modules/apim/v2/specs/AIFoundryOpenAI.json" :
       (var.inference_api_type == "AzureAI" ?
         "${path.module}/../modules/apim/v2/specs/AIFoundryAzureAI.json" :
         "${path.module}/../modules/apim/v2/specs/AIFoundryAzureAI.json"
@@ -218,8 +227,8 @@ resource "azurerm_api_management_api_policy" "inference" {
   resource_group_name = var.apim_resource_group_name
   api_management_name = var.apim_name
   api_name            = azurerm_api_management_api.inference[0].name
-  xml_content         = templatefile("${path.module}/../policy.xml", {
-    backend_id = local.backend_id,
+  xml_content = templatefile("${path.module}/../policy.xml", {
+    backend_id  = local.backend_id,
     api_version = var.inference_api_version
   })
 }
@@ -237,8 +246,8 @@ resource "azapi_resource" "apim_backend" {
       credentials = { managedIdentity = { resource = "https://cognitiveservices.azure.com" } }
       circuitBreaker = var.configure_circuit_breaker ? {
         rules = [{
-          name = "InferenceBreakerRule"
-          tripDuration = "PT1M"
+          name             = "InferenceBreakerRule"
+          tripDuration     = "PT1M"
           acceptRetryAfter = true
           failureCondition = { count = 1, interval = "PT5M", errorReasons = ["Server errors"], statusCodeRanges = [{ min = 429, max = 429 }] }
         }]
@@ -269,20 +278,20 @@ resource "azapi_resource" "apim_backend_pool" {
   schema_validation_enabled = false
 }
 
-resource "azapi_resource" "api_diagnostics_azuremonitor" {
-  count     = (length(azurerm_api_management_api.inference) > 0 && length(var.apim_logger_id) > 0) ? 1 : 0
+resource "azapi_resource" "api_diagnostics_applicationinsights" {
+  count     = length(azurerm_api_management_api.inference) > 0 ? 1 : 0
   type      = "Microsoft.ApiManagement/service/apis/diagnostics@2024-06-01-preview"
-  name      = "azuremonitor"
+  name      = "applicationinsights"
   parent_id = azurerm_api_management_api.inference[0].id
   body = {
     properties = {
-      alwaysLog = "allErrors"
-      verbosity = "verbose"
-      logClientIp = true
-      loggerId = var.apim_logger_id
-      sampling = { samplingType = "fixed", percentage = 100 }
-      frontend = { request = { headers = [], body = { bytes = 0 } }, response = { headers = [], body = { bytes = 0 } } }
-      backend  = { request = { headers = [], body = { bytes = 0 } }, response = { headers = [], body = { bytes = 0 } } }
+      alwaysLog          = "allErrors"
+      verbosity          = "verbose"
+      logClientIp        = true
+      loggerId           = azurerm_api_management_logger.appinsights.id
+      sampling           = { samplingType = "fixed", percentage = 100 }
+      frontend           = { request = { headers = [], body = { bytes = 0 } }, response = { headers = [], body = { bytes = 0 } } }
+      backend            = { request = { headers = [], body = { bytes = 0 } }, response = { headers = [], body = { bytes = 0 } } }
       largeLanguageModel = { logs = "enabled", requests = { messages = "all", maxSizeInBytes = 262144 }, responses = { messages = "all", maxSizeInBytes = 262144 } }
     }
   }
@@ -367,10 +376,10 @@ resource "azapi_resource" "pricing_dcr" {
       streamDeclarations = {
         "Custom-Json-PRICING_CL" = {
           columns = [
-            { name = "TimeGenerated",    type = "datetime" },
-            { name = "Model",            type = "string"   },
-            { name = "InputTokensPrice", type = "real"     },
-            { name = "OutputTokensPrice",type = "real"     }
+            { name = "TimeGenerated", type = "datetime" },
+            { name = "Model", type = "string" },
+            { name = "InputTokensPrice", type = "real" },
+            { name = "OutputTokensPrice", type = "real" }
           ]
         }
       }
@@ -378,16 +387,16 @@ resource "azapi_resource" "pricing_dcr" {
         logAnalytics = [
           {
             workspaceResourceId = azurerm_log_analytics_workspace.finops.id
-            name                 = azurerm_log_analytics_workspace.finops.name
+            name                = azurerm_log_analytics_workspace.finops.name
           }
         ]
       }
       dataFlows = [
         {
-          streams       = ["Custom-Json-PRICING_CL"]
-          destinations  = [azurerm_log_analytics_workspace.finops.name]
-          transformKql  = "source"
-          outputStream  = "Custom-PRICING_CL"
+          streams      = ["Custom-Json-PRICING_CL"]
+          destinations = [azurerm_log_analytics_workspace.finops.name]
+          transformKql = "source"
+          outputStream = "Custom-PRICING_CL"
         }
       ]
     }
@@ -406,8 +415,8 @@ resource "azapi_resource" "quota_dcr" {
         "Custom-Json-SUBSCRIPTION_QUOTA_CL" = {
           columns = [
             { name = "TimeGenerated", type = "datetime" },
-            { name = "Subscription", type = "string"   },
-            { name = "CostQuota",    type = "real"     }
+            { name = "Subscription", type = "string" },
+            { name = "CostQuota", type = "real" }
           ]
         }
       }
@@ -415,20 +424,37 @@ resource "azapi_resource" "quota_dcr" {
         logAnalytics = [
           {
             workspaceResourceId = azurerm_log_analytics_workspace.finops.id
-            name                 = azurerm_log_analytics_workspace.finops.name
+            name                = azurerm_log_analytics_workspace.finops.name
           }
         ]
       }
       dataFlows = [
         {
-          streams       = ["Custom-Json-SUBSCRIPTION_QUOTA_CL"]
-          destinations  = [azurerm_log_analytics_workspace.finops.name]
-          transformKql  = "source"
-          outputStream  = "Custom-SUBSCRIPTION_QUOTA_CL"
+          streams      = ["Custom-Json-SUBSCRIPTION_QUOTA_CL"]
+          destinations = [azurerm_log_analytics_workspace.finops.name]
+          transformKql = "source"
+          outputStream = "Custom-SUBSCRIPTION_QUOTA_CL"
         }
       ]
     }
   }
+}
+
+# Role assignments for DCR data ingestion
+locals {
+  monitoring_metrics_publisher_role_id = "/subscriptions/${data.azurerm_client_config.current.subscription_id}/providers/Microsoft.Authorization/roleDefinitions/3913510d-42f4-4e42-8a64-420c390055eb"
+}
+
+resource "azurerm_role_assignment" "pricing_dcr_publisher" {
+  scope              = azapi_resource.pricing_dcr.id
+  role_definition_id = local.monitoring_metrics_publisher_role_id
+  principal_id       = data.azurerm_client_config.current.object_id
+}
+
+resource "azurerm_role_assignment" "quota_dcr_publisher" {
+  scope              = azapi_resource.quota_dcr.id
+  role_definition_id = local.monitoring_metrics_publisher_role_id
+  principal_id       = data.azurerm_client_config.current.object_id
 }
 
 # Logic App Workflow for updating subscription state
@@ -444,25 +470,25 @@ resource "azapi_resource" "logic_app" {
     properties = {
       state = "Enabled"
       definition = {
-        "$schema" = "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#"
+        "$schema"      = "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#"
         contentVersion = "1.0.0.0"
-        parameters = { "$connections" = { defaultValue = {}, type = "Object" } }
+        parameters     = { "$connections" = { defaultValue = {}, type = "Object" } }
         triggers = {
           When_an_Alert_is_Received = {
-            type = "Request"
-            kind = "Http"
+            type   = "Request"
+            kind   = "Http"
             inputs = { schema = { type = "object", properties = { schemaId = { type = "string" }, data = { type = "object" } } } }
           }
         }
         actions = {
           Update_APIM_Subscription_Status = {
             runAfter = {}
-            type    = "Http"
-            inputs  = {
-              uri    = "https://management.azure.com/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${var.apim_resource_group_name}/providers/Microsoft.ApiManagement/service/${var.apim_name}/subscriptions/@{triggerBody()?['data']?['alertContext']?['condition']?['allOf']?[0]?['dimensions']?[0]?['value']}?api-version=2024-06-01-preview"
-              method = "PATCH"
-              headers = { "Content-Type" = "application/json" }
-              body = { properties = { state = "@if(contains(triggerBody()?['data']?['essentials']?['alertRule'],'suspend'),'suspended','active')" } }
+            type     = "Http"
+            inputs = {
+              uri            = "https://management.azure.com/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${var.apim_resource_group_name}/providers/Microsoft.ApiManagement/service/${var.apim_name}/subscriptions/@{triggerBody()?['data']?['alertContext']?['condition']?['allOf']?[0]?['dimensions']?[0]?['value']}?api-version=2024-06-01-preview"
+              method         = "PATCH"
+              headers        = { "Content-Type" = "application/json" }
+              body           = { properties = { state = "@if(contains(triggerBody()?['data']?['essentials']?['alertRule'],'suspend'),'suspended','active')" } }
               authentication = { type = "ManagedServiceIdentity", audience = "https://management.azure.com/" }
             }
             runtimeConfiguration = { contentTransfer = { transferMode = "Chunked" } }
@@ -512,15 +538,15 @@ resource "azurerm_monitor_action_group" "update_sub" {
 
 # Scheduled query alerts
 resource "azurerm_monitor_scheduled_query_rules_alert_v2" "suspend_sub" {
-  name                = "alert-suspend-sub-${local.suffix}"
-  location            = var.location
-  resource_group_name = var.resource_group_name
-  display_name        = "alert-suspend-subscriptions"
-  severity            = 3
-  enabled             = true
+  name                 = "alert-suspend-sub-${local.suffix}"
+  location             = var.location
+  resource_group_name  = var.resource_group_name
+  display_name         = "alert-suspend-subscriptions"
+  severity             = 3
+  enabled              = true
   evaluation_frequency = "PT5M"
   window_duration      = "PT5M"
-  scopes              = [azurerm_log_analytics_workspace.finops.id]
+  scopes               = [azurerm_log_analytics_workspace.finops.id]
   criteria {
     query                   = <<-KQL
       let llmHeaderLogs = ApiManagementGatewayLlmLog
@@ -547,17 +573,17 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "suspend_sub" {
       | project SubscriptionName, CostQuota, TotalCost
       | where TotalCost > CostQuota
     KQL
-  time_aggregation_method = "Count"
-    operator               = "GreaterThan"
-    threshold              = 0
+    time_aggregation_method = "Count"
+    operator                = "GreaterThan"
+    threshold               = 0
     dimension {
       name     = "SubscriptionName"
       operator = "Exclude"
       values   = ["null"]
     }
     failing_periods {
-      number_of_evaluation_periods                  = 1
-      minimum_failing_periods_to_trigger_alert      = 1
+      number_of_evaluation_periods             = 1
+      minimum_failing_periods_to_trigger_alert = 1
     }
   }
   action {
@@ -570,15 +596,15 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "suspend_sub" {
 }
 
 resource "azurerm_monitor_scheduled_query_rules_alert_v2" "activate_sub" {
-  name                = "alert-activate-sub-${local.suffix}"
-  location            = var.location
-  resource_group_name = var.resource_group_name
-  display_name        = "alert-activate-subscriptions"
-  severity            = 3
-  enabled             = true
+  name                 = "alert-activate-sub-${local.suffix}"
+  location             = var.location
+  resource_group_name  = var.resource_group_name
+  display_name         = "alert-activate-subscriptions"
+  severity             = 3
+  enabled              = true
   evaluation_frequency = "PT5M"
   window_duration      = "PT5M"
-  scopes              = [azurerm_log_analytics_workspace.finops.id]
+  scopes               = [azurerm_log_analytics_workspace.finops.id]
   criteria {
     query                   = <<-KQL
       let llmHeaderLogs = ApiManagementGatewayLlmLog
@@ -605,17 +631,17 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "activate_sub" {
       | project SubscriptionName, CostQuota, TotalCost
       | where TotalCost <= CostQuota
     KQL
-  time_aggregation_method = "Count"
-    operator               = "GreaterThan"
-    threshold              = 0
+    time_aggregation_method = "Count"
+    operator                = "GreaterThan"
+    threshold               = 0
     dimension {
       name     = "SubscriptionName"
       operator = "Exclude"
       values   = ["null"]
     }
     failing_periods {
-      number_of_evaluation_periods                  = 1
-      minimum_failing_periods_to_trigger_alert      = 1
+      number_of_evaluation_periods             = 1
+      minimum_failing_periods_to_trigger_alert = 1
     }
   }
   action {
@@ -669,14 +695,14 @@ resource "azurerm_application_insights_workbook" "cost_analysis" {
 
 # APIM Products and Policies (optional)
 resource "azurerm_api_management_product" "product" {
-  for_each            = { for p in var.apim_products : p.name => p }
-  resource_group_name = var.apim_resource_group_name
-  api_management_name = var.apim_name
-  product_id          = each.value.name
-  display_name        = each.value.display_name
-  approval_required   = false
+  for_each              = { for p in var.apim_products : p.name => p }
+  resource_group_name   = var.apim_resource_group_name
+  api_management_name   = var.apim_name
+  product_id            = each.value.name
+  display_name          = each.value.display_name
+  approval_required     = false
   subscription_required = true
-  published           = true
+  published             = true
 }
 
 resource "azurerm_api_management_product_policy" "product" {
@@ -688,7 +714,7 @@ resource "azurerm_api_management_product_policy" "product" {
 }
 
 resource "azurerm_api_management_product_api" "link" {
-  for_each = var.apim_link_api_id == "" ? {} : azurerm_api_management_product.product
+  for_each            = var.apim_link_api_id == "" ? {} : azurerm_api_management_product.product
   resource_group_name = var.apim_resource_group_name
   api_management_name = var.apim_name
   product_id          = each.value.product_id
@@ -697,7 +723,7 @@ resource "azurerm_api_management_product_api" "link" {
 
 # Link created Inference API to products (if any products defined)
 resource "azurerm_api_management_product_api" "link_inference" {
-  for_each = length(azurerm_api_management_api.inference) > 0 ? azurerm_api_management_product.product : {}
+  for_each            = length(azurerm_api_management_api.inference) > 0 ? azurerm_api_management_product.product : {}
   resource_group_name = var.apim_resource_group_name
   api_management_name = var.apim_name
   product_id          = each.value.product_id
